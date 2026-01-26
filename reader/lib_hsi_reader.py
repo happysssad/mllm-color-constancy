@@ -1,0 +1,257 @@
+import numpy as np
+from dataclasses import dataclass
+from typing import Optional, Dict, List, Tuple, Iterator
+from pathlib import Path
+import imageio
+import re
+from constants import WAVELENGTHS, HSI_SHAPE
+
+@dataclass
+class HyperspectralImage:
+    """
+    Container for hyperspectral image and related data.
+    
+    Attributes
+    ----------
+    name : str
+        Image name (without extension)
+    hsi_cube : np.ndarray
+        3D array of hyperspectral cube in (height, width, bands) format
+        Reflectance values
+    markup : np.ndarray
+        2D array of segmentation mask in (height, width) format
+    preview : np.ndarray 
+        3D array of RGB preview in (height, width, 3) format
+    """
+    name: str
+    hsi_cube: np.ndarray
+    markup: np.ndarray
+    preview: np.ndarray
+
+    # так ли они хранятся?
+    white_patch_coords: Optional[Tuple[int, int, int, int]] = None
+    color_checker_coords: Optional[Tuple[int, int, int, int]] = None
+
+class LibHSIReader:
+    """
+    Reader for Lib-HSI dataset.
+    
+    Provides reading of hyperspectral images from a structured dataset
+    with train, validation, and test subsets.
+    
+    Parameters
+    ----------
+    root : str or Path
+        Path to the root directory of the dataset
+    subset : str 
+        train or validation or test
+    
+    Attributes
+    ----------
+    subsets : dict
+        Dictionary with paths to dataset subsets
+    """
+
+    def __init__(self, root: str | Path, subset: str):
+        self.root = Path(root)
+        if not self.root.exists():
+            raise FileNotFoundError(f"Root dataset directory not found: {self.root}")
+
+        self.cur_subset = subset
+
+        self.subsets = dict()
+        for sub in ("train", "validation", "test"):
+            path = self.root / sub
+            if path.exists() and path.is_dir():
+                self.subsets[sub] = {
+                    'root': path,
+                    'reflect': path / 'reflectance_cubes',
+                    'labels': path / 'labels',
+                    'rgb': path / 'rgb'
+                }
+
+        self._samples, self._lines, self._bands = HSI_SHAPE
+
+    @property
+    def samples(self) -> int:
+        return self._samples
+
+    @property
+    def lines(self) -> int:
+        return self._lines
+
+    @property
+    def bands(self) -> int:
+        return self._bands
+
+    def get_list_names(self) -> List[str]:
+        """
+        Get list of all available image names in the specified subset.
+        
+        Returns
+        -------
+        List[str]
+            List of file names (without extensions) in alphabetical order
+        """
+        subset_paths = self.subsets[self.cur_subset]
+        reflect_dir = subset_paths['reflect']
+
+        if not reflect_dir.exists():
+            return []
+
+        return sorted(p.stem for p in reflect_dir.glob("*.dat"))
+
+    def get_by_name(self, name: str) -> HyperspectralImage:
+        """
+        Load hyperspectral image by file's name.
+        
+        Parameters
+        ----------
+        name : str
+            File name (with or without extension)
+        
+        Returns
+        -------
+        HyperspectralImage
+            Object containing HSI cube, markup, RGB preview, white_patch_coords, color_checker_coords
+        
+        Raises
+        ------
+        FileNotFoundError
+            If file with the specified name is not found
+        """
+
+        basename = Path(name).stem
+        dirs = self.subsets[self.cur_subset]
+        reflect_dir = dirs['reflect']
+        labels_dir = dirs['labels']
+        rgb_dir = dirs['rgb']
+
+        dat_path, hdr_path = self._find_reflect_files(reflect_dir, basename)
+        hsi_cube = self._read_envi(dat_path, hdr_path)
+
+        lbl_path = self._find_png(labels_dir, basename)
+        if lbl_path is None:
+            raise FileNotFoundError(f"Markup PNG not found for '{basename}' in {labels_dir}")
+        markup = np.asarray(imageio.imread(str(lbl_path)))
+
+        rgb_path = self._find_png(rgb_dir, basename)
+        if rgb_path is None:
+            raise FileNotFoundError(f"RGB preview PNG not found for '{basename}' in {rgb_dir}")
+        preview = np.asarray(imageio.imread(str(rgb_path)))
+        
+        return HyperspectralImage(
+            name=basename,
+            hsi_cube=hsi_cube,
+            markup=markup,
+            preview=preview
+        )
+
+    def get_by_number(self, number: int) -> HyperspectralImage:
+        """
+        Load hyperspectral image by its sequential number.
+        
+        Parameters
+        ----------
+        number : int
+            Sequential image number (0-based indexing)
+        
+        Returns
+        -------
+        HyperspectralImage
+            Object containing HSI cube, markup mask, and RGB preview
+        
+        Raises
+        ------
+        IndexError
+            If number is out of available range
+        """
+
+        names = self.get_list_names()
+        if number < 0 or number >= len(names):
+            raise IndexError("Number out of range")
+
+        return self.get_by_name(names[number])
+
+    def __len__(self) -> int:
+        return len(self.get_list_names())
+
+    def __getitem__(self, index_or_name: int | str) -> np.ndarray:
+        if isinstance(index_or_name, int):
+            return self.get_by_number(index_or_name).hsi_cube
+        else:
+            return self.get_by_name(index_or_name).hsi_cube
+
+    def __iter__(self) -> Iterator[np.ndarray]:
+        for name in self.get_list_names():
+            yield self.get_by_name(name).hsi_cube
+
+    def _find_reflect_files(self, reflect_dir: Path, name: str) -> Tuple[Path, Optional[Path]]:
+        if not reflect_dir.exists():
+            raise FileNotFoundError(f"Reflectance directory not found: {reflect_dir}")
+
+        dat_path = reflect_dir / f"{name}.dat"
+        hdr_path = reflect_dir / f"{name}.hdr"
+
+        if not dat_path.exists():
+            raise FileNotFoundError(f"Reflectance data file not found: {dat_path}")
+
+        if not hdr_path.exists():
+            raise FileNotFoundError(f"Reflectance header file not found: {hdr_path}")
+
+        return dat_path, hdr_path
+ 
+    def _parse_hdr(self, hdr_path: Path) -> Dict[str, str]:
+        text = hdr_path.read_text(encoding='utf-8', errors='ignore')
+        cleaned = re.sub(r'\{([^}]*)\}', lambda m: '{' + m.group(1).replace('\n', ' ').strip() + '}', text, flags=re.DOTALL)
+
+        hdr = dict()
+        for line in cleaned.splitlines():
+            line = line.strip()
+
+            if not line or line.startswith(';'):
+                continue
+
+            if '=' in line:
+                k, v = line.split('=', 1)
+                k = k.strip().lower()
+                v = v.strip().strip('"')
+                hdr[k] = v
+
+        return hdr
+
+    def _read_envi(self, dat_path: Path, hdr_path: Path | None) -> np.ndarray:
+        endian = '<' 
+        np_dtype = np.dtype(endian + np.dtype(np.float32).str[1:])
+
+        samples, lines, bands = HSI_SHAPE
+        count = samples * lines * bands
+        data = np.fromfile(str(dat_path), dtype=np_dtype, count=count)
+
+        if data.size != count:
+            raise ValueError("File size does not match header information")
+
+        data = data.reshape((lines, bands, samples))
+        data = np.transpose(data, (0, 2, 1))
+
+        return data
+
+    def _find_png(self, folder: Path, name: str) -> Optional[Path]:
+        path_png = folder / f"{name}.png"
+        if path_png.exists():
+            return path_png
+
+        for png_file in folder.glob(f"{name}*.png"):
+            if png_file.is_file():
+                return png_file
+
+        return None
+
+    def get_white_patch_coords(self):
+        pass
+
+    def get_color_checker_coords(self):
+        pass
+
+    # TODO:
+    # Parse png markup file to find out the white patch and color checker coordinates on image, add appropriate coordinates to  HyperspectralImage class.
