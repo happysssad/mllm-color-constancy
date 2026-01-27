@@ -4,7 +4,7 @@ from typing import Optional, Dict, List, Tuple, Iterator
 from pathlib import Path
 import imageio
 import re
-from constants import WAVELENGTHS, HSI_SHAPE
+from constants import WAVELENGTHS, HSI_SHAPE, WHITEBOARD_HEX, COLORCHECKER_HEX
 
 @dataclass
 class HyperspectralImage:
@@ -19,18 +19,21 @@ class HyperspectralImage:
         3D array of hyperspectral cube in (height, width, bands) format
         Reflectance values
     markup : np.ndarray
-        2D array of segmentation mask in (height, width) format
+        3D array of RGB preview in (height, width, 3) format
     preview : np.ndarray 
         3D array of RGB preview in (height, width, 3) format
+    white_patch_coords : np.ndarray
+        Binary mask where True indicates white patch pixels
+    color_checker_coords : np.ndarray
+        Binary mask where True indicates color checker pixels
     """
     name: str
     hsi_cube: np.ndarray
     markup: np.ndarray
     preview: np.ndarray
 
-    # так ли они хранятся?
-    white_patch_coords: Optional[Tuple[int, int, int, int]] = None
-    color_checker_coords: Optional[Tuple[int, int, int, int]] = None
+    white_patch_coords:  np.ndarray
+    color_checker_coords:  np.ndarray
 
 class LibHSIReader:
     """
@@ -140,11 +143,16 @@ class LibHSIReader:
             raise FileNotFoundError(f"RGB preview PNG not found for '{basename}' in {rgb_dir}")
         preview = np.asarray(imageio.imread(str(rgb_path)))
         
+        white_coords = self.get_white_patch_coords(markup)
+        color_coords = self.get_color_checker_coords(markup)
+
         return HyperspectralImage(
             name=basename,
             hsi_cube=hsi_cube,
             markup=markup,
-            preview=preview
+            preview=preview,
+            white_patch_coords=white_coords,
+            color_checker_coords=color_coords
         )
 
     def get_by_number(self, number: int) -> HyperspectralImage:
@@ -159,7 +167,7 @@ class LibHSIReader:
         Returns
         -------
         HyperspectralImage
-            Object containing HSI cube, markup mask, and RGB preview
+            Object containing HSI cube, markup, RGB preview, white_patch_coords, color_checker_coords
         
         Raises
         ------
@@ -247,11 +255,62 @@ class LibHSIReader:
 
         return None
 
-    def get_white_patch_coords(self):
-        pass
+    def _hex_to_rgb(self, hex_code: str) -> Tuple[int, int, int]:
+        hex_code = hex_code.lstrip('#')
 
-    def get_color_checker_coords(self):
-        pass
+        r = int(hex_code[0:2], 16)
+        g = int(hex_code[2:4], 16) 
+        b = int(hex_code[4:6], 16)
 
-    # TODO:
-    # Parse png markup file to find out the white patch and color checker coordinates on image, add appropriate coordinates to  HyperspectralImage class.
+        return(r, g, b)
+
+
+    def get_white_patch_coords(self, markup: np.ndarray) -> np.ndarray:
+        """
+        Return binary mask (H, W) where white patch pixels are True.
+        
+        Parameters
+        ----------
+        markup : np.ndarray
+            RGB segmentation mask (H, W, 3) uint8, or None
+            
+        Returns
+        -------
+        np.ndarray
+            Binary mask (H, W) bool, True for white patch pixels
+            Returns None if markup is None
+        """
+        if markup is None:
+            return None
+
+        target_rgb = self._hex_to_rgb(WHITEBOARD_HEX)
+        target = np.array(target_rgb, dtype=np.int16)
+
+        mask = np.all(np.abs(markup.astype(np.int16) - target) == 0, axis=2)
+    
+        return mask
+
+    def get_color_checker_coords(self, markup: np.ndarray) -> np.ndarray:
+        """
+        Return binary mask (H, W) where color checker pixels are True.
+        
+        Parameters
+        ----------
+        markup : np.ndarray
+            RGB segmentation mask (H, W, 3) uint8, or None
+            
+        Returns
+        -------
+        np.ndarray
+            Binary mask (H, W) bool, True for color checker pixels
+            Returns None if markup is None
+        """
+        if markup is None:
+            return None
+
+        target_rgb = self._hex_to_rgb(COLORCHECKER_HEX)
+        target = np.array(target_rgb, dtype=np.int16)
+
+        mask = np.all(np.abs(markup.astype(np.int16) - target) == 0, axis=2)
+    
+        return mask
