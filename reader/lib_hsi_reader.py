@@ -4,7 +4,11 @@ from typing import Optional, Dict, List, Tuple, Iterator
 from pathlib import Path
 import imageio
 import re
-from constants import WAVELENGTHS, HSI_SHAPE
+import colour
+from constants import WAVELENGTHS, HSI_SHAPE, WHITEBOARD_HEX, COLORCHECKER_HEX
+
+VIS_MASK = WAVELENGTHS <= 780.0
+VIS_WL = np.asarray(WAVELENGTHS)[VIS_MASK]
 
 @dataclass
 class HyperspectralImage:
@@ -19,18 +23,21 @@ class HyperspectralImage:
         3D array of hyperspectral cube in (height, width, bands) format
         Reflectance values
     markup : np.ndarray
-        2D array of segmentation mask in (height, width) format
+        3D array of RGB preview in (height, width, 3) format
     preview : np.ndarray 
         3D array of RGB preview in (height, width, 3) format
+    white_patch_coords : np.ndarray
+        Binary mask where True indicates white patch pixels
+    color_checker_coords : np.ndarray
+        Binary mask where True indicates color checker pixels
     """
     name: str
     hsi_cube: np.ndarray
     markup: np.ndarray
     preview: np.ndarray
 
-    # так ли они хранятся?
-    white_patch_coords: Optional[Tuple[int, int, int, int]] = None
-    color_checker_coords: Optional[Tuple[int, int, int, int]] = None
+    white_patch_coords:  np.ndarray
+    color_checker_coords:  np.ndarray
 
 class LibHSIReader:
     """
@@ -72,17 +79,21 @@ class LibHSIReader:
 
         self._samples, self._lines, self._bands = HSI_SHAPE
 
+
     @property
     def samples(self) -> int:
         return self._samples
+
 
     @property
     def lines(self) -> int:
         return self._lines
 
+
     @property
     def bands(self) -> int:
         return self._bands
+
 
     def get_list_names(self) -> List[str]:
         """
@@ -100,6 +111,7 @@ class LibHSIReader:
             return []
 
         return sorted(p.stem for p in reflect_dir.glob("*.dat"))
+
 
     def get_by_name(self, name: str) -> HyperspectralImage:
         """
@@ -129,6 +141,7 @@ class LibHSIReader:
 
         dat_path, hdr_path = self._find_reflect_files(reflect_dir, basename)
         hsi_cube = self._read_envi(dat_path, hdr_path)
+        hsi_cube = np.rot90(hsi_cube, k=-1, axes=(0, 1))
 
         lbl_path = self._find_png(labels_dir, basename)
         if lbl_path is None:
@@ -140,12 +153,18 @@ class LibHSIReader:
             raise FileNotFoundError(f"RGB preview PNG not found for '{basename}' in {rgb_dir}")
         preview = np.asarray(imageio.imread(str(rgb_path)))
         
+        white_coords = self.get_white_patch_coords(markup)
+        color_coords = self.get_color_checker_coords(markup)
+
         return HyperspectralImage(
             name=basename,
             hsi_cube=hsi_cube,
             markup=markup,
-            preview=preview
+            preview=preview,
+            white_patch_coords=white_coords,
+            color_checker_coords=color_coords
         )
+
 
     def get_by_number(self, number: int) -> HyperspectralImage:
         """
@@ -159,7 +178,7 @@ class LibHSIReader:
         Returns
         -------
         HyperspectralImage
-            Object containing HSI cube, markup mask, and RGB preview
+            Object containing HSI cube, markup, RGB preview, white_patch_coords, color_checker_coords
         
         Raises
         ------
@@ -173,8 +192,10 @@ class LibHSIReader:
 
         return self.get_by_name(names[number])
 
+
     def __len__(self) -> int:
         return len(self.get_list_names())
+
 
     def __getitem__(self, index_or_name: int | str) -> np.ndarray:
         if isinstance(index_or_name, int):
@@ -182,9 +203,11 @@ class LibHSIReader:
         else:
             return self.get_by_name(index_or_name).hsi_cube
 
+
     def __iter__(self) -> Iterator[np.ndarray]:
         for name in self.get_list_names():
             yield self.get_by_name(name).hsi_cube
+
 
     def _find_reflect_files(self, reflect_dir: Path, name: str) -> Tuple[Path, Optional[Path]]:
         if not reflect_dir.exists():
@@ -200,7 +223,8 @@ class LibHSIReader:
             raise FileNotFoundError(f"Reflectance header file not found: {hdr_path}")
 
         return dat_path, hdr_path
- 
+
+
     def _parse_hdr(self, hdr_path: Path) -> Dict[str, str]:
         text = hdr_path.read_text(encoding='utf-8', errors='ignore')
         cleaned = re.sub(r'\{([^}]*)\}', lambda m: '{' + m.group(1).replace('\n', ' ').strip() + '}', text, flags=re.DOTALL)
@@ -220,6 +244,7 @@ class LibHSIReader:
 
         return hdr
 
+
     def _read_envi(self, dat_path: Path, hdr_path: Path | None) -> np.ndarray:
         endian = '<' 
         np_dtype = np.dtype(endian + np.dtype(np.float32).str[1:])
@@ -236,6 +261,7 @@ class LibHSIReader:
 
         return data
 
+
     def _find_png(self, folder: Path, name: str) -> Optional[Path]:
         path_png = folder / f"{name}.png"
         if path_png.exists():
@@ -247,11 +273,126 @@ class LibHSIReader:
 
         return None
 
-    def get_white_patch_coords(self):
-        pass
 
-    def get_color_checker_coords(self):
-        pass
+    def _hex_to_rgb(self, hex_code: str) -> Tuple[int, int, int]:
+        hex_code = hex_code.lstrip('#')
 
-    # TODO:
-    # Parse png markup file to find out the white patch and color checker coordinates on image, add appropriate coordinates to  HyperspectralImage class.
+        r = int(hex_code[0:2], 16)
+        g = int(hex_code[2:4], 16) 
+        b = int(hex_code[4:6], 16)
+
+        return(r, g, b)
+
+
+    def get_white_patch_coords(self, markup: np.ndarray) -> np.ndarray:
+        """
+        Return binary mask (H, W) where white patch pixels are True.
+        
+        Parameters
+        ----------
+        markup : np.ndarray
+            RGB segmentation mask (H, W, 3) uint8, or None
+            
+        Returns
+        -------
+        np.ndarray
+            Binary mask (H, W) bool, True for white patch pixels
+            Returns None if markup is None
+        """
+        if markup is None:
+            return None
+
+        target_rgb = self._hex_to_rgb(WHITEBOARD_HEX)
+        target = np.array(target_rgb, dtype=np.int16)
+
+        mask = np.all(np.abs(markup.astype(np.int16) - target) == 0, axis=2)
+    
+        return mask
+
+
+    def get_color_checker_coords(self, markup: np.ndarray) -> np.ndarray:
+        """
+        Return binary mask (H, W) where color checker pixels are True.
+        
+        Parameters
+        ----------
+        markup : np.ndarray
+            RGB segmentation mask (H, W, 3) uint8, or None
+            
+        Returns
+        -------
+        np.ndarray
+            Binary mask (H, W) bool, True for color checker pixels
+            Returns None if markup is None
+        """
+        if markup is None:
+            return None
+
+        target_rgb = self._hex_to_rgb(COLORCHECKER_HEX)
+        target = np.array(target_rgb, dtype=np.int16)
+
+        mask = np.all(np.abs(markup.astype(np.int16) - target) == 0, axis=2)
+    
+        return mask
+
+
+    def relight_hsi(self, hsi_cube: np.ndarray, illum: str) -> np.ndarray:
+        hsi_vis = hsi_cube[:, :, VIS_MASK]
+        spd = self._get_illuminant_spd(illum)
+
+        return hsi_vis * spd[None, None, :]
+
+
+    _ILLUMINANT_CACHE: Dict[str, np.ndarray] = {}
+
+    def _get_illuminant_spd(self, name: str) -> np.ndarray:
+        key = name.upper()
+        if key not in self._ILLUMINANT_CACHE:
+            sd = colour.SDS_ILLUMINANTS[key]
+            self._ILLUMINANT_CACHE[key] = sd[VIS_WL].astype(np.float32)
+
+        return self._ILLUMINANT_CACHE[key]
+
+
+    def hsi_to_image(self, hsi_cube: np.ndarray, illum: str) -> np.ndarray:
+        xyz = self.hsi_to_xyz(hsi_cube, illum)
+
+        rgb = colour.XYZ_to_sRGB(xyz / 100.0)
+        rgb = np.clip(rgb, 0.0, 1.0)
+        rgb8 = (rgb * 255.0 + 0.5).astype(np.uint8)
+
+        return rgb8
+
+
+    def hsi_to_xyz(self, hsi_cube: np.ndarray, illum: str) -> np.ndarray:
+        hsi_illum = self.relight_hsi(hsi_cube, illum)
+
+        cmf = self._get_cmf()
+        dl = np.gradient(VIS_WL).astype(np.float32)
+        weights = cmf * dl[:, None]
+        xyz = np.tensordot(hsi_illum, weights, axes=([2],[0])).astype(np.float32)
+
+        illum_spd = self._get_illuminant_spd(illum)
+        k = 100.0 / (np.sum(illum_spd * cmf[:, 1] * dl) + 1e-12)
+        xyz *= k
+
+        return xyz
+
+
+
+    _CMF_CACHE = None
+
+
+    def _get_cmf(self) -> np.ndarray:
+        if self._CMF_CACHE is None:
+            cmfs = colour.MSDS_CMFS["CIE 1931 2 Degree Standard Observer"]
+            wl = np.asarray(cmfs.domain, dtype=np.float32)
+            values = np.asarray(cmfs.values, dtype=np.float32)
+
+            xbar = np.interp(VIS_WL, wl, values[:, 0], left=0.0, right=0.0).astype(np.float32)
+            ybar = np.interp(VIS_WL, wl, values[:, 1], left=0.0, right=0.0).astype(np.float32)
+            zbar = np.interp(VIS_WL, wl, values[:, 2], left=0.0, right=0.0).astype(np.float32)
+
+            self._CMF_CACHE = np.stack([xbar, ybar, zbar], axis=1).astype(np.float32)
+
+        return self._CMF_CACHE

@@ -4,3 +4,6 @@ wavelengths = {'wavelength' : [397.32,400.20,403.09,405.97,408.85,411.74,414.63,
 WAVELENGTHS = np.array(wavelengths['wavelength'], dtype=np.float32)
 
 HSI_SHAPE = (512, 512, 204)
+
+WHITEBOARD_HEX = "#c7c5bd"
+COLORCHECKER_HEX = "#f0d4ad"
