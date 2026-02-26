@@ -1,3 +1,5 @@
 venv/
 __pycache__/
 mytest.py
+reader/demo_render.py
+reader/demo_render_files/
