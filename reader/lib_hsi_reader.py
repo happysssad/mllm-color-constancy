@@ -1,6 +1,6 @@
 import numpy as np
 from dataclasses import dataclass
-from typing import Optional, Dict, List, Tuple, Iterator
+from typing import Optional, Dict, List, Tuple, Iterator, Callable, Union
 from pathlib import Path
 import imageio
 import re
@@ -379,7 +379,6 @@ class LibHSIReader:
         return xyz
 
 
-
     _CMF_CACHE = None
 
 
@@ -396,3 +395,25 @@ class LibHSIReader:
             self._CMF_CACHE = np.stack([xbar, ybar, zbar], axis=1).astype(np.float32)
 
         return self._CMF_CACHE
+
+
+    ReflectanceSpec = Union[np.ndarray, Callable[[np.ndarray], np.ndarray]]
+
+    def replace_white_patch_reflectance(self, hsi_cube: np.ndarray, white_mask: np.ndarray, 
+                                        new_reflectance: ReflectanceSpec) -> np.ndarray:
+        
+        out = hsi_cube.copy()
+
+        bands = out.shape[2]
+        
+        if bands == WAVELENGTHS.shape[0]:
+            wl = WAVELENGTHS
+        elif bands == VIS_WL.shape[0]:
+            wl = VIS_WL
+
+        spec = new_reflectance(wl) if callable(new_reflectance) else new_reflectance
+        spec = np.asarray(spec, dtype=np.float32).reshape(-1)
+        
+        out[white_mask, :] = spec[None, :]
+        
+        return out
