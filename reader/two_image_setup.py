@@ -1,43 +1,40 @@
 from dataclasses import dataclass
-from typing import Any, Callable, Union, Optional, Tuple
+from typing import Any, Callable, Union, Tuple, List
 
 import numpy as np
-import colour
-
 
 ReflectanceSpec = Union[np.ndarray, Callable[[np.ndarray], np.ndarray]]
 
 
 @dataclass
-class TwoImageItem:
+class BenchmarkSample:
     source_rgb8: np.ndarray
     target_rgb8: np.ndarray
     correct_index: int
-    candidates_mask: np.ndarray
-    candidates_labels: list[str]
+    candidates_rgb8: list[np.ndarray]
     candidates_colors_rgb8: list[tuple[int, int, int]]
     meta: dict[str, Any]
 
  
-class TwoImageGenerator:
+class BenchmarkSampleGenerator:
     """
-    Beta version
+    Generates:
+      - source image under illum_s1
+      - target image under illum_s2
+      - 9 candidate images - target with recolored patch
     """
+
     def __init__(
         self,
         reader,
-        pad: int = 2,
-        labels: Tuple[str, ...] = ("A", "B", "C"),
-        correct_label: str = "B",
+        gray_rgb8: Tuple[int, int, int] = (128, 128, 128)
     ):
         self.reader = reader
-        self.pad = int(pad)
-        self.labels = list(labels)
-        self.correct_index = self.labels.index(correct_label)
+        self.gray = np.array(gray_rgb8, dtype=np.float32)
+        self.interp_k = (1.0 / 3.0, 2.0 / 3.0)
 
 
-    def build_two_image_item(self, img, illum_s1: str, illum_s2: str,
-                            beta: float = 0.5, phi_reflectance: ReflectanceSpec) -> TwoImageItem:
+    def build_sample(self, img, illum_s1: str, illum_s2: str, phi_reflectance: ReflectanceSpec) -> BenchmarkSample:
         
         hsi_new_reflectance = self.reader.replace_white_patch_reflectance(
             img.hsi_cube,
@@ -48,57 +45,96 @@ class TwoImageGenerator:
         source_rgb8 = self.reader.hsi_to_image(hsi_new_reflectance, illum_s1)
         target_rgb8 = self.reader.hsi_to_image(hsi_new_reflectance, illum_s2)
 
-        source_xyz = self.reader.hsi_to_xyz(hsi_new_reflectance, illum_s1)
-        target_xyz = self.reader.hsi_to_xyz(hsi_new_reflectance, illum_s2)
-
         mask = img.white_patch_coords
 
-        # A, B, C рассмотрела как в отчёте
-        A_rgb = self._mean_rgb8_on_mask(source_rgb8, mask)
-        B_rgb = self._mean_rgb8_on_mask(target_rgb8, mask)
+        c1 = self._mean_rgb_on_mask(source_rgb8, mask)
+        c2 = self._mean_rgb_on_mask(target_rgb8, mask)
 
-        xyz_src = self._mean_xyz_on_mask(source_xyz, mask)
-        xyz_tgt = self._mean_xyz_on_mask(target_xyz, mask)
-        xyz_C = (1.0 - beta) * xyz_src + beta * xyz_tgt
-        C_rgb = self._xyz_to_rgb8(xyz_C)
-
-        colors = [A_rgb, B_rgb, C_rgb]
-
-        # Пока не реализовала
-        H, W = target_rgb8.shape[:2]
-        candidates_mask = np.zeros((H, W), dtype=np.uint8)
+        colors, correct_index = self._make_nine_colors(c1, c2)
+        candidates = [self._paint_patch(target_rgb8, mask, col) for col in colors]
 
         meta = {
             "scene": getattr(img, "name", None),
             "illum_s1": illum_s1,
             "illum_s2": illum_s2,
-            "beta": float(beta)
+            "gray": [int(x) for x in self.gray],
+            "interp_k": [float(x) for x in self.interp_k],
+            "c1_mean_rgb": [float(x) for x in c1],
+            "c2_mean_rgb": [float(x) for x in c2],
+            "correct_index": int(correct_index)
         }
 
-        return TwoImageItem(
+        return BenchmarkSample(
             source_rgb8=source_rgb8,
             target_rgb8=target_rgb8,
-            correct_index=int(self.correct_index),
-            candidates_mask=candidates_mask,
-            candidates_labels=self.labels,
+            correct_index=int(correct_index),
+            candidates_rgb8=candidates,
             candidates_colors_rgb8=colors,
-            meta=meta,
+            meta=meta
         )
 
 
-    def _mean_rgb8_on_mask(self, rgb8: np.ndarray, mask: np.ndarray) -> Tuple[int, int, int]:
-        m = rgb8[mask, :].astype(np.float32).mean(axis=0)
-        m = np.clip(m, 0, 255)
-        
-        return int(m[0] + 0.5), int(m[1] + 0.5), int(m[2] + 0.5)
+    def _mean_rgb_on_mask(self, rgb8: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        return rgb8[mask, :].astype(np.float32).mean(axis=0)
+
     
-    def _mean_xyz_on_mask(self, xyz: np.ndarray, mask: np.ndarray) -> np.ndarray:
-        return xyz[mask, :].astype(np.float32).mean(axis=0)
+    def _make_nine_colors(self, c1: np.ndarray, c2: np.ndarray) -> Tuple[List[Tuple[int,int,int]], int]:
+        """
+        Returns 9 colors in this order:
+          0: c1
+          1: c2 - correct (ground truth)
+          2: gray
+          3: c12(t1)
+          4: c12(t2)
+          5: c1g(t1)
+          6: c1g(t2)
+          7: c2g(t1)
+          8: c2g(t2)
+        """
+
+        t1, t2 = self.interp_k
+        g = self.gray
+
+        c12_1 = self._lerp(c1, c2, t1)
+        c12_2 = self._lerp(c1, c2, t2)
+
+        c1g_1 = self._lerp(c1, g, t1)
+        c1g_2 = self._lerp(c1, g, t2)
+
+        c2g_1 = self._lerp(c2, g, t1)
+        c2g_2 = self._lerp(c2, g, t2)
+
+        colors = [
+            self._to_rgb8(c1),
+            self._to_rgb8(c2),
+            self._to_rgb8(g),
+            self._to_rgb8(c12_1),
+            self._to_rgb8(c12_2),
+            self._to_rgb8(c1g_1),
+            self._to_rgb8(c1g_2),
+            self._to_rgb8(c2g_1),
+            self._to_rgb8(c2g_2)            
+        ]
+
+        correct_index = 1
+
+        return colors, correct_index
 
 
-    def _xyz_to_rgb8(self, xyz_1x3: np.ndarray) -> Tuple[int, int, int]:
-        rgb = colour.XYZ_to_sRGB(xyz_1x3.astype(np.float32) / 100.0)
-        rgb = np.clip(rgb, 0.0, 1.0)
-        rgb8 = (rgb * 255.0 + 0.5).astype(np.uint8)
+    @staticmethod
+    def _lerp(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
+        return (1.0 - t) * a + t * b
 
-        return int(rgb8[0]), int(rgb8[1]), int(rgb8[2])
+
+    @staticmethod
+    def _to_rgb8(c: np.ndarray) -> Tuple[int, int, int]:
+        c = np.clip(c, 0.0, 255.0)
+        return int(c[0] + 0.5), int(c[1] + 0.5), int(c[2] + 0.5)
+
+
+    @staticmethod
+    def _paint_patch(rgb8: np.ndarray, mask: np.ndarray, color_rgb8: Tuple[int, int, int]) -> np.ndarray:
+        out = rgb8.copy()
+        out[mask] = np.array(color_rgb8, dtype=np.uint8)
+
+        return out
