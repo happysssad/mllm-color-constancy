@@ -17,7 +17,7 @@ class Qwen3VLBenchmarkInference:
         model_name: str = "Qwen/Qwen3-VL-8B-Instruct",
         torch_dtype: torch.dtype = torch.bfloat16,
         device_map: str = "auto",
-        use_flash_attn: bool = True
+        use_flash_attn: bool = False
     ):
         self.model = Qwen3VLForConditionalGeneration.from_pretrained(
             model_name,
@@ -252,23 +252,24 @@ Answer with the letter of the correct option (e.g., "A", "B", etc.) and briefly 
 def example_single_inference():
     """Example: Single benchmark item inference."""
     
-    inferencer = Qwen3VLBenchmarkInference()
+    inferencer = Qwen3VLBenchmarkInference(device_map="cuda:0")
     
     # Your benchmark structure
-    context_img = "path/to/context.jpg"  # The question/scene
+    context_img = "/alpha/lobarev_e/SimpleCube++/auxiliary/JPG/test_00_0046.jpg"  # The question/scene
     choice_imgs = [
-        "path/to/choice_a.jpg",
-        "path/to/choice_b.jpg", 
-        "path/to/choice_c.jpg",
+        "/alpha/lobarev_e/SimpleCube++/auxiliary/JPG/test_00_0126.jpg", 
+        "/alpha/lobarev_e/SimpleCube++/auxiliary/JPG/test_00_0057.jpg",
+        "/alpha/lobarev_e/SimpleCube++/auxiliary/JPG/test_00_0125.jpg",
         # ... up to 9 images
     ]
     
     result = inferencer.infer_benchmark(
         context_image=context_img,
         choice_images=choice_imgs,
-        question_text="Which image shows the same object from a different angle?",
+        question_text="Which image have warmer illumination?",
         return_raw=True,
-        temperature=0.6  # Low for consistency
+        temperature=0.8,
+        max_new_tokens=500
     )
     
     print(f"Predicted: {result['predicted_label']}")
@@ -341,3 +342,6 @@ Select the best candidate by responding with only the letter."""
     )
     
     print(result)
+    
+if __name__ == "__main__":
+    example_single_inference()
