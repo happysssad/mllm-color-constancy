@@ -6,3 +6,5 @@ reader/demo_render_files/
 /data
 sample_generation_demo.py
 reader/demo_generation_files/
+bench_debug/
+qwen_inference/demo_benchmark_generation.py
