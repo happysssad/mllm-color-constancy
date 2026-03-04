@@ -5,7 +5,7 @@ from pathlib import Path
 import imageio
 import re
 import colour
-from constants import WAVELENGTHS, HSI_SHAPE, WHITEBOARD_HEX, COLORCHECKER_HEX
+from .constants import WAVELENGTHS, HSI_SHAPE, WHITEBOARD_HEX, COLORCHECKER_HEX
 
 VIS_MASK = WAVELENGTHS <= 780.0
 VIS_WL = np.asarray(WAVELENGTHS)[VIS_MASK]

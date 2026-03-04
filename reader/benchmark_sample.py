@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Any, Callable, Union, Tuple, List
+from typing import Any, Callable, Union, Tuple, List, Optional
 
 import numpy as np
 
@@ -34,13 +34,16 @@ class BenchmarkSampleGenerator:
         self.interp_k = (1.0 / 3.0, 2.0 / 3.0)
 
 
-    def build_sample(self, img, illum_s1: str, illum_s2: str, phi_reflectance: ReflectanceSpec) -> BenchmarkSample:
+    def build_sample(self, img, illum_s1: str, illum_s2: str, phi_reflectance: Optional[ReflectanceSpec]) -> BenchmarkSample:
         
-        hsi_new_reflectance = self.reader.replace_white_patch_reflectance(
-            img.hsi_cube,
-            img.white_patch_coords,
-            phi_reflectance
-        )
+        if phi_reflectance is None:
+            hsi_new_reflectance = img.hsi_cube
+        else:
+            hsi_new_reflectance = self.reader.replace_white_patch_reflectance(
+                img.hsi_cube,
+                img.white_patch_coords,
+                phi_reflectance
+            )
 
         source_rgb8 = self.reader.hsi_to_image(hsi_new_reflectance, illum_s1)
         target_rgb8 = self.reader.hsi_to_image(hsi_new_reflectance, illum_s2)
