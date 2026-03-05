@@ -34,7 +34,8 @@ class BenchmarkSampleGenerator:
         self.interp_k = (1.0 / 3.0, 2.0 / 3.0)
 
 
-    def build_sample(self, img, illum_s1: str, illum_s2: str, phi_reflectance: Optional[ReflectanceSpec]) -> BenchmarkSample:
+    def build_sample(self, img, illum_s1: str, illum_s2: str, phi_reflectance: Optional[ReflectanceSpec], 
+                    rng: Optional[np.random.Generator] = None) -> BenchmarkSample:
         
         if phi_reflectance is None:
             hsi_new_reflectance = img.hsi_cube
@@ -56,6 +57,16 @@ class BenchmarkSampleGenerator:
         colors, correct_index = self._make_nine_colors(c1, c2)
         candidates = [self._paint_patch(target_rgb8, mask, col) for col in colors]
 
+        if rng is None:
+            rng = np.random.default_rng()
+            
+        perm = rng.permutation(len(colors))
+
+        colors = [colors[i] for i in perm]
+        candidates = [candidates[i] for i in perm]
+
+        correct_index = int(np.where(perm == correct_index)[0][0])
+
         meta = {
             "scene": getattr(img, "name", None),
             "illum_s1": illum_s1,
@@ -64,7 +75,8 @@ class BenchmarkSampleGenerator:
             "interp_k": [float(x) for x in self.interp_k],
             "c1_mean_rgb": [float(x) for x in c1],
             "c2_mean_rgb": [float(x) for x in c2],
-            "correct_index": int(correct_index)
+            "correct_index": int(correct_index),
+            "cand_perm": perm.tolist()
         }
 
         return BenchmarkSample(

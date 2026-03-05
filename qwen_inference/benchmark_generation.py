@@ -120,31 +120,23 @@ class BenchmarkDatasetGenerator:
                 }
                 meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
+                sample_dir = str(variant_dir.relative_to(self.out_root))
                 row = {
                     "scene_id": int(scene_id),
-                    "variant_id": int(variant_id),
-                    "libhsi_name": name,
                     "illum_s1": illum_s1,
+                    "src_xyz": json.dumps(patch_xyz_source.tolist()),
+
                     "illum_s2": illum_s2,
+                    "gt_xyz": json.dumps(patch_xyz_gt.tolist()),
+
                     "correct_index": int(sample.correct_index),
+                    "libhsi_name": name,
 
-                    "src_X": float(patch_xyz_source[0]),
-                    "src_Y": float(patch_xyz_source[1]),
-                    "src_Z": float(patch_xyz_source[2]),
-
-                    "gt_X": float(patch_xyz_gt[0]),
-                    "gt_Y": float(patch_xyz_gt[1]),
-                    "gt_Z": float(patch_xyz_gt[2]),
-
-                    "source_path": str(source_path.relative_to(self.out_root)),
-                    "gt_path": str(gt_path.relative_to(self.out_root)),
+                    "sample_dir": sample_dir
                 }
 
-                for i, pth in enumerate(opt_paths):
-                    row[f"opt{i}_path"] = str(pth.relative_to(self.out_root))
-                    row[f"opt{i}_X"] = float(cand_xyz[i][0])
-                    row[f"opt{i}_Y"] = float(cand_xyz[i][1])
-                    row[f"opt{i}_Z"] = float(cand_xyz[i][2])
+                for i in range(9):
+                    row[f"opt{i}_xyz"] = json.dumps(cand_xyz[i])
 
                 rows.append(row)
 
