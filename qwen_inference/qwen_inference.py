@@ -88,46 +88,53 @@ class Qwen3VLBenchmarkInference:
             choice_labels = [chr(65 + i) for i in range(len(choice_imgs))]
         
         # Build message content
-        content = []
+        # content = []
         
-        # Default template if not provided
-        if prompt_template is None:
-            prompt_template = """Context image:
-<image>
+#         # Default template if not provided
+#         if prompt_template is None:
+#             prompt_template = """Context image:
+# <image>
 
-{choices}
+# {choices}
 
-Question: {question}
-Answer with the letter of the correct option (e.g., "A", "B", etc.) and briefly explain why."""
+# Question: {question}
+# Answer with the letter of the correct option (e.g., "A", "B", etc.) and briefly explain why."""
         
-        # Build choices string
-        choices_str = self._build_choice_prompt(len(choice_imgs), choice_labels)
+        # # Build choices string
+        # choices_str = self._build_choice_prompt(len(choice_imgs), choice_labels)
         
-        # Format final prompt
-        final_prompt = prompt_template.format(
-            choices=choices_str,
-            question=question_text
-        )
+        # # Format final prompt
+        # final_prompt = prompt_template.format(
+        #     choices=choices_str,
+        #     question=question_text
+        # )
         
         # Build content sequence: context image first, then choice images in order
         # We need to split the prompt and insert images at <image> markers
         
-        prompt_parts = final_prompt.split("<image>")
+        # prompt_parts = final_prompt.split("<image>")
+
         content = []
         
         # Add context image at the very beginning (before first <image> if present)
         # Actually, let's be more explicit: context first, then choices
         
-        # Reconstruct: Context image, then prompt with choice images inline
-        content.append({"type": "image", "image": context_img})
-        
         # Now add text up to first choice
         # Simple approach: explicit structure
         content.append({
             "type": "text", 
-            "text": "Context image (above). Now examine the following options:\n\n"
+            "text": "Context image:\n"
         })
+        # Reconstruct: Context image, then prompt with choice images inline
+        content.append({"type": "image", "image": context_img})
         
+        
+        # Add the question
+        content.append({
+            "type": "text",
+            "text": f"\n{question_text}\nHere are the options:\n"
+        })
+
         # Add each choice image with its label
         for i, (choice_img, label) in enumerate(zip(choice_imgs, choice_labels)):
             content.append({
@@ -142,12 +149,6 @@ Answer with the letter of the correct option (e.g., "A", "B", etc.) and briefly 
                 "type": "text",
                 "text": "\n"
             })
-        
-        # Add the question
-        content.append({
-            "type": "text",
-            "text": f"\n{question_text}\nAnswer with the letter of the correct option."
-        })
         
         messages = [{"role": "user", "content": content}]
         
