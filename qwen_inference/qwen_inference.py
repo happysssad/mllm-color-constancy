@@ -3,6 +3,7 @@ import torch
 from transformers import Qwen3VLForConditionalGeneration, AutoProcessor
 from typing import List, Union, Optional
 import re
+import random
 
 
 class Qwen3VLBenchmarkInference:
@@ -34,29 +35,18 @@ class Qwen3VLBenchmarkInference:
             return Image.open(image).convert("RGB")
         return image.convert("RGB") if image.mode != "RGB" else image
     
-    def _build_choice_prompt(self, num_choices: int, choice_labels: Optional[List[str]] = None) -> str:
-        """Build the choice enumeration part of prompt."""
-        if choice_labels is None:
-            # Default: A, B, C, D, E, F, G, H, I
-            choice_labels = [chr(65 + i) for i in range(num_choices)]
-        
-        choice_lines = []
-        for i, label in enumerate(choice_labels[:num_choices]):
-            choice_lines.append(f"Option {label}: <image>")
-        
-        return "\n".join(choice_lines)
     
     def infer_benchmark(
         self,
         context_image: Union[str, Image.Image],
         choice_images: List[Union[str, Image.Image]],
         question_text: str = "Which image best matches the context?",
+        footer_text: str = "",
         choice_labels: Optional[List[str]] = None,
         max_new_tokens: int = 256,
         temperature: float = 0.6,
         top_p: float = 0.9,
-        return_raw: bool = False,
-        prompt_template: Optional[str] = None
+        return_raw: bool = False
     ) -> Union[str, dict]:
         """
         Run inference on benchmark format: 1 context + N choices (up to 9).
@@ -87,56 +77,26 @@ class Qwen3VLBenchmarkInference:
         if choice_labels is None:
             choice_labels = [chr(65 + i) for i in range(len(choice_imgs))]
         
-        # Build message content
-        # content = []
-        
-#         # Default template if not provided
-#         if prompt_template is None:
-#             prompt_template = """Context image:
-# <image>
-
-# {choices}
-
-# Question: {question}
-# Answer with the letter of the correct option (e.g., "A", "B", etc.) and briefly explain why."""
-        
-        # # Build choices string
-        # choices_str = self._build_choice_prompt(len(choice_imgs), choice_labels)
-        
-        # # Format final prompt
-        # final_prompt = prompt_template.format(
-        #     choices=choices_str,
-        #     question=question_text
-        # )
-        
-        # Build content sequence: context image first, then choice images in order
-        # We need to split the prompt and insert images at <image> markers
-        
-        # prompt_parts = final_prompt.split("<image>")
+        combined = list(zip(choice_imgs, choice_labels))
+        random.shuffle(combined)
+        shuffled_imgs, shuffled_labels = zip(*combined)
 
         content = []
-        
-        # Add context image at the very beginning (before first <image> if present)
-        # Actually, let's be more explicit: context first, then choices
-        
-        # Now add text up to first choice
-        # Simple approach: explicit structure
-        content.append({
-            "type": "text", 
-            "text": "Context image:\n"
-        })
-        # Reconstruct: Context image, then prompt with choice images inline
-        content.append({"type": "image", "image": context_img})
-        
-        
+
         # Add the question
         content.append({
             "type": "text",
-            "text": f"\n{question_text}\nHere are the options:\n"
+            "text": f"\n{question_text}\nReference:\n"
+        })
+        content.append({"type": "image", "image": context_img})
+
+        content.append({
+            "type": "text", 
+            "text": "\nTest images:\n"
         })
 
         # Add each choice image with its label
-        for i, (choice_img, label) in enumerate(zip(choice_imgs, choice_labels)):
+        for choice_img, label in zip(shuffled_imgs, shuffled_labels):
             content.append({
                 "type": "text",
                 "text": f"Option {label}: "
@@ -150,6 +110,12 @@ class Qwen3VLBenchmarkInference:
                 "text": "\n"
             })
         
+        final_instruction = f"\n{footer_text}\nAnswer:" if footer_text else "\nAnswer:"
+        content.append({
+            "type": "text",
+            "text": final_instruction
+        })
+
         messages = [{"role": "user", "content": content}]
         
         # Prepare inputs
@@ -191,7 +157,8 @@ class Qwen3VLBenchmarkInference:
                 "predicted_label": predicted_label,
                 "question": question_text,
                 "num_choices": len(choice_imgs),
-                "choice_labels": choice_labels
+                "choice_labels": choice_labels,
+                "shuffled_labels": shuffled_labels
             }
         
         return raw_output
@@ -201,26 +168,30 @@ class Qwen3VLBenchmarkInference:
         # Look for patterns like "A", "B", "Option A", "Answer: B", etc.
         text_upper = text.upper()
         
-        # Priority: exact matches at start
-        for label in valid_labels:
-            # Check for "A", "B", etc. at very beginning
-            if text.strip().upper().startswith(label):
-                return label
-        
-        # Look for "OPTION X" or "ANSWER: X" patterns
-        patterns = [
-            rf'\bOPTION\s+({ "|".join(valid_labels) })\b',
-            rf'\bANSWER[:\s]+({ "|".join(valid_labels) })\b',
-            rf'\bCHOICE[:\s]+({ "|".join(valid_labels) })\b',
-            rf'\bIS\s+({ "|".join(valid_labels) })\b',
-            rf'\b({ "|".join(valid_labels) })\b',  # Last resort: any occurrence
+        patterns_end = [
+            rf'CORRECT OPTION LETTER IS[:\s]+(?:\*\*|")?({ "|".join(valid_labels) })(?:\*\*|")?',
+            rf'CORRECT OPTION(?: IS)?[:\s]+(?:\*\*|")?({ "|".join(valid_labels) })(?:\*\*|")?',
+            rf'ANSWER(?: IS)?[:\s]+(?:\*\*|")?({ "|".join(valid_labels) })(?:\*\*|")?',
+            rf'THEREFORE,?\s+(?:THE CORRECT OPTION IS|THE ANSWER IS)?\s*(?:\*\*|")?({ "|".join(valid_labels) })(?:\*\*|")?',
+            rf'\s+IS\s+\*\*({ "|".join(valid_labels) })\*\*',
+            rf'OPTION\s+({ "|".join(valid_labels) })\s+IS CORRECT',
         ]
         
-        for pattern in patterns:
-            match = re.search(pattern, text_upper)
-            if match:
-                return match.group(1).upper()
+        for pattern in patterns_end:
+            matches = re.findall(pattern, text_upper)
+            if matches:
+                return matches[-1]
         
+        stripped_text = text.strip().upper()
+        cleaned_start = re.sub(r'[\*\"\']', '', stripped_text)
+        for label in valid_labels:
+            if cleaned_start == label or cleaned_start.startswith(f"{label}."):
+                return label
+            if cleaned_start.startswith(f"OPTION {label}"):
+                return label
+            if cleaned_start.startswith(f"ANSWER: {label}"):
+                return label
+
         return None
     
     def batch_infer(
