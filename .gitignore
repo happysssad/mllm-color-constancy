@@ -8,3 +8,6 @@ sample_generation_demo.py
 reader/demo_generation_files/
 bench_debug/
 qwen_inference/demo_benchmark_generation.py
+benchmarks/
+qwen_runs/
+qwen_inference/build_benchmarks

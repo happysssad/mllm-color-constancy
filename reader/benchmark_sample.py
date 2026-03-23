@@ -37,25 +37,29 @@ class BenchmarkSampleGenerator:
     def build_sample(self, img, illum_s1: str, illum_s2: str, phi_reflectance: Optional[ReflectanceSpec], 
                     rng: Optional[np.random.Generator] = None) -> BenchmarkSample:
         
+        mask_white = img.white_patch_coords
+        mask_cc = img.color_checker_coords
+        mask_combined = np.logical_or(mask_white, mask_cc)
+
         if phi_reflectance is None:
             hsi_new_reflectance = img.hsi_cube
         else:
             hsi_new_reflectance = self.reader.replace_white_patch_reflectance(
                 img.hsi_cube,
-                img.white_patch_coords,
+                mask_combined,
                 phi_reflectance
             )
 
         source_rgb8 = self.reader.hsi_to_image(hsi_new_reflectance, illum_s1)
         target_rgb8 = self.reader.hsi_to_image(hsi_new_reflectance, illum_s2)
 
-        mask = img.white_patch_coords
-
-        c1 = self._mean_rgb_on_mask(source_rgb8, mask)
-        c2 = self._mean_rgb_on_mask(target_rgb8, mask)
+        c1 = self._mean_rgb_on_mask(source_rgb8, mask_white)
+        c2 = self._mean_rgb_on_mask(target_rgb8, mask_white)
 
         colors, correct_index = self._make_nine_colors(c1, c2)
-        candidates = [self._paint_patch(target_rgb8, mask, col) for col in colors]
+
+        # paint white and color patches
+        candidates = [self._paint_patch(target_rgb8, mask_combined, col) for col in colors]
 
         if rng is None:
             rng = np.random.default_rng()
