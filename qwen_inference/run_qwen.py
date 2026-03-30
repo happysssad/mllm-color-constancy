@@ -18,23 +18,22 @@ def get_paths(row: dict, bench_root: Path, num_options: int):
 
 def make_prompt(cot: bool, num_options: int) -> tuple[str, str]:
     labels = [chr(65 + i) for i in range(num_options)]
-    letters_str = f"({labels[0]}-{labels[-1]})"
+    letters_str = "(" + ", ".join(labels) + ")"
 
-    base_query = (
-        "You will perform a matching task.\n\n"
-        "First look very carefully at the reference image below.\n"
-        f"Then you will be shown {num_options} test images.\n"
-        f"You must look at all {num_options} test images.\n"
-        "Then compare each test image back to the reference.\n"
-        "Select the test image that is the same surface, under different lighting."
+    top_text = (
+        "Task: Identify the correct colored patch under a change in illumination.\n\n"
+        "Look at the reference image. Focus on the painted patch (the colored rectangle) in the scene.\n"
+        f"Then you will be shown {num_options} test images of the same scene under different lighting.\n"
+        f"In every test image, the scene is the same and it contains the patch, but the patch color is different in each option.\n"
+        "Select the option which contains the patch that corresponds to the same physical material as in the reference image, but under the new lighting."
     )
 
     if cot:
-        bottom_text = f"Please describe each of the {num_options} test images. Finally, state the correct option letter {letters_str}."
+        bottom_text = f"Describe the patch in each of the {num_options} options. Finally, state the correct option letter {letters_str}."
     else:
         bottom_text = f"Answer with only one letter {letters_str}. Do not explain."
 
-    return base_query, bottom_text
+    return top_text, bottom_text
 
 def get_next_run_dir(base_dir: Path) -> Path:
     base_dir.mkdir(parents=True, exist_ok=True)
@@ -52,7 +51,7 @@ def parse_args():
     parser.add_argument("--runs_dir", type=str, default="qwen_runs", 
                         help="Base directory to save all runs")
 
-    parser.add_argument("--num_options", type=int, choices=[2, 4, 9], default=9, 
+    parser.add_argument("--num_options", type=int, choices=[2, 4, 9], default=4, 
                         help="Number of answer options (4 for sanity check, 9 for standard)")
     parser.add_argument("--cot", action="store_true", 
                         help="Enable Chain-of-Thought (ask model to describe images first)")
@@ -136,12 +135,13 @@ def main():
         )
 
         pred_label = result["predicted_label"]
-        shuffled_labels = result.get("shuffled_labels")
+        shuffled_indices = result.get("shuffled_indices")
 
         pred_file_index = None
-        if pred_label and shuffled_labels:
+        if pred_label and shuffled_indices:
             try:
-                pred_file_index = int(shuffled_labels.index(pred_label))
+                label_pos = LABELS.index(pred_label)
+                pred_file_index = int(shuffled_indices[label_pos])
             except ValueError:
                 pred_file_index = None
 
@@ -157,7 +157,7 @@ def main():
 
             "is_correct": int(is_correct),
             "raw_output": result["raw_output"],
-            "shuffled_labels": json.dumps(result["shuffled_labels"])
+            "shuffled_indices": json.dumps(shuffled_indices)
         })
 
         if len(out_rows) % 50 == 0:

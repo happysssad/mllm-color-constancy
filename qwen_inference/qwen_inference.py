@@ -77,9 +77,9 @@ class Qwen3VLBenchmarkInference:
         if choice_labels is None:
             choice_labels = [chr(65 + i) for i in range(len(choice_imgs))]
         
-        combined = list(zip(choice_imgs, choice_labels))
-        random.shuffle(combined)
-        shuffled_imgs, shuffled_labels = zip(*combined)
+        original_indices = list(range(len(choice_imgs)))
+        random.shuffle(original_indices)
+        shuffled_imgs = [choice_imgs[i] for i in original_indices]
 
         content = []
 
@@ -96,7 +96,7 @@ class Qwen3VLBenchmarkInference:
         })
 
         # Add each choice image with its label
-        for choice_img, label in zip(shuffled_imgs, shuffled_labels):
+        for choice_img, label in zip(shuffled_imgs, choice_labels):
             content.append({
                 "type": "text",
                 "text": f"Option {label}: "
@@ -158,7 +158,7 @@ class Qwen3VLBenchmarkInference:
                 "question": question_text,
                 "num_choices": len(choice_imgs),
                 "choice_labels": choice_labels,
-                "shuffled_labels": shuffled_labels
+                "shuffled_indices": original_indices 
             }
         
         return raw_output
