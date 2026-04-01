@@ -11,3 +11,4 @@ qwen_inference/demo_benchmark_generation.py
 benchmarks/
 qwen_runs/
 qwen_inference/build_benchmarks
+human_runs/
